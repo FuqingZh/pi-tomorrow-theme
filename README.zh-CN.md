@@ -30,6 +30,20 @@ pi install git:github.com/FuqingZh/pi-tomorrow-theme
 
 任选一个来源。重启 Pi 或运行 `/reload`，再到 **`/settings` → Theme** 选择主题。
 
+## 自动切换明暗主题
+
+要让 Pi 跟随终端的明暗外观，在 `~/.pi/agent/settings.json` 中设置 `theme`。
+斜杠前是浅色主题，斜杠后是深色主题：
+
+```json
+{
+  "theme": "tomorrow/tomorrow-night"
+}
+```
+
+终端报告明暗变化时，Pi 会自动切换主题。深色主题可以换成任意 Night 变体，
+例如 `tomorrow/tomorrow-night-eighties`。
+
 ## 从本地仓库试用
 
 在仓库根目录运行：

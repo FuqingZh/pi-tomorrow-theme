@@ -33,6 +33,21 @@ pi install git:github.com/FuqingZh/pi-tomorrow-theme
 Choose one source. Restart Pi or run `/reload`, then pick a variant in
 **/settings → Theme**.
 
+## Switch between light and dark themes automatically
+
+To follow your terminal's appearance, set `theme` in `~/.pi/agent/settings.json`
+with the light theme first and the dark theme second:
+
+```json
+{
+  "theme": "tomorrow/tomorrow-night"
+}
+```
+
+When your terminal reports an appearance change, Pi switches themes. You can
+replace `tomorrow-night` with any Night variant, for example
+`tomorrow/tomorrow-night-eighties`.
+
 ## Try from a checkout
 
 ```sh

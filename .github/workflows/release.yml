@@ -1,0 +1,155 @@
+name: Publish Tomorrow Theme for Pi
+run-name: >-
+  ${{ github.event_name == 'push' && format('Release {0}', github.ref_name)
+      || 'Rehearse release (read-only)' }}
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  # Manual runs only build and inspect the candidate.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pi-tomorrow-theme-release-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'FuqingZh/pi-tomorrow-theme' &&
+      ((github.event_name == 'push' && github.event.created &&
+        github.ref_type == 'tag') ||
+       (github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/main'))
+    uses: ./.github/workflows/ci.yml
+    with:
+      upload-release: true
+
+  review:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha256: ${{ steps.inspect.outputs.sha256 }}
+      notes: ${{ steps.inspect.outputs.notes }}
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: checked-release
+      - name: Inspect the candidate before requesting approval
+        id: inspect
+        run: |
+          set -euo pipefail
+          archives=(pi-tomorrow-theme-*.tgz)
+          [[ ${#archives[@]} == 1 && -f ${archives[0]} ]]
+          archive=${archives[0]}
+          version=$(tar -xOf "$archive" package/package.json | jq -er '
+            select(.name == "pi-tomorrow-theme" and
+              .repository.url ==
+                "git+https://github.com/FuqingZh/pi-tomorrow-theme.git")
+            | .version')
+          part='(0|[1-9][0-9]*)'
+          [[ "$version" =~ ^$part\.$part\.$part$ ]]
+          [[ "$archive" == "pi-tomorrow-theme-$version.tgz" ]]
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          fi
+          sha256sum "$archive" | cmp - SHA256SUMS
+          digest=$(cut -d' ' -f1 SHA256SUMS)
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          registry=https://registry.npmjs.org
+          curl -fsS --retry 3 "$registry/pi-tomorrow-theme" -o metadata.json
+          jq -e '.maintainers | any(.name == "fuqing-zhang")' metadata.json
+          latest=$(jq -er '."dist-tags".latest' metadata.json)
+          echo "notes=$(sha256sum notes.md | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          grep -q '[^[:space:]]' notes.md
+          {
+            echo "### pi-tomorrow-theme@$version (npm latest: $latest)"
+            echo "Commit: $GITHUB_SHA"
+            echo
+            echo "SHA-256: $digest"
+            echo
+            cat notes.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.event.created
+    needs: review
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: npm
+    permissions:
+      id-token: write
+      contents: write
+    # Do not check out or execute repository code in the privileged job.
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: checked-release
+      - name: Check the approved bytes and tag, then publish via npm OIDC
+        env:
+          APPROVED_SHA256: ${{ needs.review.outputs.sha256 }}
+          APPROVED_NOTES: ${{ needs.review.outputs.notes }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          archive="pi-tomorrow-theme-$version.tgz"
+          printf '%s  %s\n' "$APPROVED_SHA256" "$archive" | cmp - SHA256SUMS
+          sha256sum -c SHA256SUMS
+          printf '%s  notes.md\n' "$APPROVED_NOTES" | sha256sum -c -
+          # Recheck the tag after approval, even if the run waited for days.
+          repo="repos/$GITHUB_REPOSITORY"
+          tag_sha=$(gh api "$repo/commits/$GITHUB_REF_NAME" --jq .sha)
+          base=$(gh api "$repo/compare/$GITHUB_SHA...main" \
+            --jq .merge_base_commit.sha)
+          [[ "$tag_sha" == "$GITHUB_SHA" && "$base" == "$GITHUB_SHA" ]]
+          registry=https://registry.npmjs.org
+          curl -fsS --retry 3 "$registry/pi-tomorrow-theme" -o metadata.json
+          jq -e '.maintainers | any(.name == "fuqing-zhang")' metadata.json
+          latest=$(jq -er '."dist-tags".latest' metadata.json)
+          if jq -e --arg v "$version" '.versions | has($v)' metadata.json; then
+            # Resume only for the same latest version and identical bytes.
+            test "$latest" = "$version"
+          else
+            max=$(printf '%s\n' "$version" "$latest" | sort -V | tail -1)
+            [[ "$latest" != "$version" && "$max" == "$version" ]]
+            npm publish "./$archive" --ignore-scripts --access public \
+              --tag latest --provenance --registry="$registry"
+          fi
+          curl -fsS --retry 5 --retry-all-errors \
+            "$registry/pi-tomorrow-theme/-/$archive" -o registry.tgz
+          cmp "$archive" registry.tgz
+          for delay in 0 2 4 8 16 32; do
+            sleep "$delay"
+            current=$(npm view pi-tomorrow-theme version --prefer-online \
+              --registry="$registry")
+            if [[ "$current" == "$version" ]]; then break; fi
+          done
+          test "$current" = "$version"
+      - name: Publish the same archive on GitHub and verify both downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          archive="pi-tomorrow-theme-$version.tgz"
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" "$archive" SHA256SUMS \
+              --verify-tag --title "$GITHUB_REF_NAME — Tomorrow Theme for Pi" \
+              --notes-file notes.md --latest
+          fi
+          gh release download "$GITHUB_REF_NAME" --dir github
+          cmp "$archive" "github/$archive"
+          cmp SHA256SUMS github/SHA256SUMS
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          test "$latest" = "$GITHUB_REF_NAME"

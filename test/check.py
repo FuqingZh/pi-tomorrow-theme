@@ -1,5 +1,6 @@
 """Check Tomorrow variant contrast and replay a synthetic session in a real Pi TUI."""
 
+import argparse
 import fcntl
 import json
 import os
@@ -138,7 +139,29 @@ def check_rendering(theme):
     print(f"{name}: Pi TUI replayed the fixture and used eight expected styles", flush=True)
 
 
+def check_package(package):
+    manifest = json.loads((package / "package.json").read_text())
+    assert manifest["name"] == "pi-tomorrow-theme"
+    assert manifest["pi"] == {"themes": ["./themes"]}
+    for field in ("scripts", "dependencies", "optionalDependencies", "bin"):
+        assert not manifest.get(field), f"Unexpected package field: {field}"
+    expected = {Path(name) for name in ("package.json", "LICENSE", "README.md", "README.zh-CN.md")}
+    expected.update(path.relative_to(ROOT) for path in (ROOT / "docs").rglob("*.md"))
+    expected.update(Path("themes") / f"{name}.json" for name in EXPECTED_VARIANTS)
+    actual = {path.relative_to(package) for path in package.rglob("*") if not path.is_dir()}
+    assert actual == expected, f"Unexpected or missing package files: {actual ^ expected}"
+    for path in expected:
+        assert (package / path).read_bytes() == (ROOT / path).read_bytes(), path
+    print(f"Verified all {len(expected)} installed files against the checkout", flush=True)
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--package", type=Path, help="verify and render an installed package instead of the checkout")
+    args = parser.parse_args()
+    if args.package:
+        check_package(args.package)
+        THEMES = args.package.resolve() / "themes"
     actual = {path.stem for path in THEMES.glob("*.json")}
     assert actual == EXPECTED_VARIANTS.keys(), f"Unexpected theme set: {actual}"
     check_sample_text("dark", replay("dark"))
